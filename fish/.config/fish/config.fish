@@ -53,6 +53,8 @@ function ffgrep
        --with-filename \
        --color=always \
        --line-number \
+       --max-columns=4092 \
+       --max-columns-preview \
        --no-heading \
        "--glob="!$ignores \
        -- \
