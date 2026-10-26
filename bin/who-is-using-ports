@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# Script: who-uses-ports.sh
+# Purpose: Query socket bindings and inspect process ownership via ss.
+# ==============================================================================
+
+if [[ "${EUID}" -ne 0 ]]; then
+    exec sudo --preserve-env=PATH "$0" "$@"
+fi
+
+if [[ $# -eq 0 ]]; then
+    echo "[*] Querying all active TCP/UDP endpoints..."
+    ss --all --numeric --processes --tcp --udp
+    exit 0
+fi
+
+for port in "$@"; do
+    if ! [[ "${port}" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
+        echo "[-] Error: '${port}' is not a valid port number (1-65535)." >&2
+        continue
+    fi
+
+    records=$(ss --all --numeric --processes --tcp --udp --no-header "( sport = :${port} or dport = :${port} )")
+
+    if [[ -z "${records}" ]]; then
+        echo "[-] Port ${port}: UNUSED"
+    else
+        echo "[+] Port ${port}: IN USE"
+        printf "%-5s %-12s %-6s %-6s %-26s %-26s %s\n" "Netid" "State" "Recv-Q" "Send-Q" "Local Address:Port" "Peer Address:Port" "Process"
+        echo "${records}"
+    fi
+    echo
+done
