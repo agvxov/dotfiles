@@ -17,7 +17,7 @@ git module cdd:
     url: https://github.com/agvxov/cdd.git
     export: .vim
     pick: [.vim/ftdetect, .vim/syntax]
-    rev: 59ac886a08c94b0055693a4da4c7568b3820ccd6
+    rev: f1d88978f0ba3640600fed81766d700b12b50388
 
 git module asyncomplete:
     url: https://github.com/prabirshrestha/asyncomplete.vim.git
