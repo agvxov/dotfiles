@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Script: git-sacrifice
+# Purpose: Stage all modifications, commit with message "--", and push
+#          upstream solely to invoke CI runner pipelines.
+# ==============================================================================
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+display_help() {
+    echo "Usage: git-sacrifice [OPTIONS]"
+    echo ""
+    echo "Appease the pipeline daemons by staging, committing, and pushing"
+    echo "all pending changes under a blank commit message."
+    echo ""
+    echo "Options:"
+    echo "  -h, --help    Display this protocol invocation notice and exit."
+    exit 0
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            display_help
+            ;;
+        *)
+            printf '%s\n' "Error: Unknown parameter '$1'. Use --help for usage." >&2
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    printf '%s\n' "Error: Current directory is not a Git repository." >&2
+    exit 1
+fi
+
+git add --all
+
+# Execute ritual commit only if staged changes exist
+if git diff-index --quiet --cached HEAD --; then
+    printf '%s\n' "Notice: Working tree clean. No sacrifice to offer."
+else
+    git commit --message="-- fixup"
+fi
+
+git push
