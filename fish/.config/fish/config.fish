@@ -400,5 +400,5 @@ function cd-previous-pane
 end
 
 # XXX
-set --export PATH "/home/anon/Swap/symbol-rename-tool:$PATH"
+set --export PATH "/home/anon/Swap/my-notes/symbol-rename-tool:$PATH"
 set --export PATH "/home/anon/Swap/my-notes/bish/:$PATH"
