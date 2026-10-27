@@ -61,7 +61,7 @@ git module squish:
     rev: d019069a46e3e74b0defdc790462ebd3c5554f2b
 
 git module browse-oldfiles:
-    url: git@github.com:agvxov/vim-browse-oldfiles.git
+    url: https://github.com/agvxov/vim-browse-oldfiles.git
     pick: [plugin]
     rev: e7cf9b9aa4655e68817a523d56a2a274e6a2e79d
 
