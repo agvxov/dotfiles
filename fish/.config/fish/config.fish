@@ -317,7 +317,7 @@ if ! is-wsl
 end
 
 # ----
-#source /home/anon/Swap/termventure/termventure.fish
+source /home/anon/stow/termventure/termventure.fish
 # ----
 
 #fish_vi_key_bindings
