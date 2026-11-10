@@ -35,6 +35,22 @@ if is-wsl
     set -g fish_color_search_match --background=yellow
     set -g fish_color_selection --background=blue
     set -g fish_color_normal normal
+
+    # WSL normally produces the $PATH:
+    #
+    #   system-regular : windows : custom
+    #
+    # Which can in fact break stuff.
+    # We work to get:
+    #
+    #   system-regular : custom : windows
+    #
+    # Portion kept:
+    set --local LINUX_PATH   (string match --entire --invert --regex '^/mnt/[a-zA-Z]/' $PATH)
+    # Portion re-appended at the end:
+    set --g     WINDOWS_PATH (string match --entire --regex '^/mnt/[a-zA-Z]/' $PATH)
+    #
+    set --export PATH $LINUX_PATH
 end
 
 set VHOME "/home/anon"
@@ -46,7 +62,7 @@ set BIS64 "bis64wqhh3louusbd45iyj76kmn4rzw5ysawyan5bkxwyzihj67c5lid.onion"
 set -g fish_greeting
 
 function ffgrep
-    set -l ignores .git .venv venv node_modules obj object
+    set -l ignores .git .venv venv node_modules obj object .gitlab-ci-local .squish
 
     rg --no-ignore \
        --hidden \
@@ -130,16 +146,32 @@ if command -v fdfind &> /dev/null
     alias fd='fdfind --unrestricted --glob'
 end
 
-function clone-my-repo
-    git clone "https://bis64wqhh3louusbd45iyj76kmn4rzw5ysawyan5bkxwyzihj67c5lid.onion/~anon/$argv[1].git"
-end
+begin
+    # This is why you dont do fat CLIs, kids
+    function git
+        if test (count $argv) -gt 0; and test $argv[1] = pull
+            set old (command git rev-parse HEAD)
+            command git pull $argv[2..-1]
+            and command git --no-pager log --oneline --decorate --graph --color $old..HEAD
+        else if test (count $argv) -eq 1; and test $argv[1] = branch
+            # XXX the logic is a bit botched
+            command git branch -a
+        else
+            command git $argv
+        end
+    end
 
-function git-log-short
-    git --no-pager log --pretty=format:'%C(yellow)%h%Creset %C(green)%ad%Creset %C(cyan)%an%Creset %s%C(auto)%d' --date=short
-end
+    function clone-my-repo
+        git clone "https://bis64wqhh3louusbd45iyj76kmn4rzw5ysawyan5bkxwyzihj67c5lid.onion/~anon/$argv[1].git"
+    end
 
-function git-tree
-    git log --graph --oneline --all --decorate
+    function git-log-short
+        git --no-pager log --pretty=format:'%C(yellow)%h%Creset %C(green)%ad%Creset %C(cyan)%an%Creset %s%C(auto)%d' --date=short
+    end
+
+    function git-tree
+        git log --graph --oneline --all --decorate
+    end
 end
 
 set --export PYTHON_HISTORY "$HOME/.local/share/.python_history"
@@ -346,16 +378,6 @@ function powershell
     end
 end
 
-function git
-    if test (count $argv) -gt 0; and test $argv[1] = pull
-        set old (command git rev-parse HEAD)
-        command git pull $argv[2..-1]
-        and command git --no-pager log --oneline --decorate --graph --color $old..HEAD
-    else
-        command git $argv
-    end
-end
-
 function cls
     clear
     env echo -e "\033[36m###\033[0m"
@@ -372,7 +394,8 @@ function tree --wraps 'tree' --description 'alias tree -a -I my-ignore-list'
         .squish \
         .venv \
         venv \
-        __pycache__
+        __pycache__ \
+        local
 
     # Tree has its own regex
     set -l pattern (string join '|' $ignore_list)
@@ -397,6 +420,10 @@ function cd-previous-pane
 
     cd "$target"
     commandline -f repaint
+end
+
+if is-wsl
+    set --export PATH $PATH $WINDOWS_PATH
 end
 
 # XXX
