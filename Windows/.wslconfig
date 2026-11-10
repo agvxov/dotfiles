@@ -1,2 +1,7 @@
 [experimental]
-autoMemoryReclaim=disabled
+# Listen to this funny trade off:
+# "Disabled" does maximize throughput,
+#  but it does not prevent fragmentation.
+# Consequently it crawls to a halt after about a day.
+#autoMemoryReclaim=disabled
+autoMemoryReclaim=dropcache
