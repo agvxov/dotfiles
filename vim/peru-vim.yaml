@@ -11,6 +11,7 @@ imports:
     squish:          .vim/pack/squish/start/squish/
     hexokinase:      .vim/pack/hexokinase/opt/hexokinase/
     browse-oldfiles: .vim/pack/browse-oldfiles/start/browse-oldfiles/
+    yard:            .vim/pack/yard/start/yard/
 #    drawit:       .vim/pack/drawit/start/drawit/
 
 git module cdd:
@@ -27,7 +28,7 @@ git module asyncomplete:
 git module swp-complete:
     url: https://github.com/agvxov/vim-complete.git
     pick: [autoload, bin, debug]
-    rev: 964bb259385bb020e5e822d2a88d846752083d47
+    rev: ada2f4b68de96a8c21464050d0daeb8bcf3e4382
 
 git module hitags:
     url: https://github.com/agvxov/Vim-HiTags.git
@@ -65,6 +66,10 @@ git module browse-oldfiles:
     pick: [plugin]
     rev: e7cf9b9aa4655e68817a523d56a2a274e6a2e79d
 
+git module yard:
+    url: https://github.com/noprompt/vim-yardoc.git
+    pick: [after]
+
 # ---
 
 git module hexokinase:
@@ -87,6 +92,6 @@ curl module markx:
 #    pick: [autoload, doc, plugin]
 
 #https://github.com/FredKSchott/CoVim
-#https://www.vim.org/scripts/script.php?script_id=3465
-#https://www.vim.org/scripts/script.php?script_id=1195
+#https://www.vim.org/scripts/script.php?script_id=3465 #tagbar
+#https://www.vim.org/scripts/script.php?script_id=1195 #extended visual mode
 #https://www.vim.org/scripts/script.php?script_id=2646
