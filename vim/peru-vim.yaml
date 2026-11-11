@@ -18,7 +18,7 @@ git module cdd:
     url: https://github.com/agvxov/cdd.git
     export: .vim
     pick: [.vim/ftdetect, .vim/syntax]
-    rev: f1d88978f0ba3640600fed81766d700b12b50388
+    rev: 4d53baddd407ae1f9180f81d02081290f734c1d6
 
 git module asyncomplete:
     url: https://github.com/prabirshrestha/asyncomplete.vim.git
@@ -69,6 +69,7 @@ git module browse-oldfiles:
 git module yard:
     url: https://github.com/noprompt/vim-yardoc.git
     pick: [after]
+    rev: 88f110698e6742e74d3b4eda75b5830510e42d6d
 
 # ---
 
