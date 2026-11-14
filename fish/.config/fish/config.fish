@@ -120,12 +120,12 @@ function alias
 end
 
 if command -v fd &> /dev/null
-    alias fd='fd --unrestricted --glob'
+    alias fd='fd --unrestricted'
 end
 
 # XXX i hate ubuntu
 if command -v fdfind &> /dev/null
-    alias fd='fdfind --unrestricted --glob'
+    alias fd='fdfind --unrestricted'
 end
 
 function clone-my-repo
