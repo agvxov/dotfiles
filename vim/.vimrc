@@ -169,14 +169,15 @@
         :%s/static\s\+\ze\%(.*[)}]\)\@=/static\r/e
         :%s/\(for|while|if\)(/\1 (/e
 
-        :%s/char \*\(\w\)/char * \1/
+        :%s/char \*\(\w\)/char * \1/e
 
-        :%s/^\(\s*\)\(if\|for\|while\) (\(.*\)) return \(.*\);/\1\2 (\3) {\r\1    return \4;\r\1}/
+        :%s/^\(\s*\)\(if\|for\|while\) (\(.*\)) return \(.*\);/\1\2 (\3) {\r\1    return \4;\r\1}/e
     
         if &filetype =~# '^\%(cpp\|hpp\|cxx\)$'
             :%s/^\s*\(public\|protected\|private\):/  \1:/e
             :%s/^\s*\(public\|protected\|private\)\%(\s\+slots\)\?:/  \1\2:/e
             :%s/^\s*signals:/  signals:/e
+            :%s/\>&/ &/ge
         endif
     
         if &filetype =~# '^\%(cs\|java\)$'
