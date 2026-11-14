@@ -1,3 +1,4 @@
+# -- Cache
 .cache/*
 
 *.tags
@@ -11,6 +12,13 @@ vim/.vim/pack/hitags/start/hitags/cache/*
 *.sqlite
 python/.ipython/profile_default/startup/README
 
+vim/.peru/
+
+vim/.vim/pack/
+
+vim/**/debug/server.log
+
+# -- Private
 rss/.newsboat/history.cmdline
 rss/.newsboat/history.search
 rss/.newsboat/urls
@@ -18,8 +26,10 @@ rss/.newsboat/urls
 Wallpaper/
 Wallpaper_1_/
 
-vim/.peru/
-
-vim/**/debug/server.log
+# -- Stow collisions
 
 fish_variables
+
+# -- Binary executables
+bin/bin/histui
+bin/bin/vimdir

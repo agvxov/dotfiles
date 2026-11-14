@@ -49,6 +49,12 @@
 
     set shortmess-=S    "show match count on search
 
+    " Force standalone TODO markers into group 'Todo' across all active syntaxes
+    augroup UniversalTodoSyntax
+        autocmd!
+        autocmd Syntax * syntax keyword Todo XXX TODO FIXME containedin=ALL
+    augroup END
+
 " --------------------
 " ### EASSE_OF_USE ###
 " --------------------

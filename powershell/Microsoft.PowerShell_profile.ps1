@@ -47,4 +47,4 @@ function :q { exit }
 
 # --
 
-Get-Content "\\wsl.localhost\Ubuntu\home\anon\Swap\my-notes\cd-rc-bump\cd.ps1" -Raw | Invoke-Expression
+Get-Content "\\wsl.localhost\Ubuntu\home\anon\stow\powershell\cd.ps1" -Raw | Invoke-Expression

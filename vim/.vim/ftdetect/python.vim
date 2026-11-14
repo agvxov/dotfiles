@@ -1,1 +1,1 @@
-au BufRead,BufNewFile *.py set noexpandtab
+"au BufRead,BufNewFile *.py set noexpandtab
