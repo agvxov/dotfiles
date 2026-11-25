@@ -200,6 +200,10 @@
       redraw!
     endfunction
 
+    function! AlignEquals() range
+        execute a:firstline . ',' . a:lastline . '!align-equals.pl'
+    endfunction
+    
 " --------------
 " ### REMAPS ###
 " --------------
@@ -247,7 +251,7 @@
           " F9: copy file contents to clipboard
           map <F9>  miggVG"+y'izz
           " F10:
-            noremap <F10> <Nop>
+          map <F10> :let @+ = substitute(system('wslpath -w ' . shellescape(resolve(expand('%:p')))), '\n$', '', '')<CR><CR>
           " F11:
             noremap <F11> <Nop>
           " F12: reload file
@@ -258,6 +262,7 @@
 
 "   Misc:
         nnoremap gb :call GitBlame()<CR>
+        xnoremap <silent> ge :call AlignEquals()<CR>
 
 "------------------
 " ### VARIABLES ###
@@ -303,6 +308,7 @@ call quickui#menu#install('&Modify', [
             \ [ '&Remove trailing', ':%s/\s\+$//g'],
             \ [ '&Retab', ':retab!'],
             \ [ 'De&cancer', ':call Decancer()'],
+            \ [ 'Align&Equals', ':call AlignEquals()'],
             \ ])
 call quickui#menu#install('&Development', [
             \ [ '&Ascii Escape', ':ShowDictionary escape'],
