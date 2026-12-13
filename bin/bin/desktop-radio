@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# Broadcast the current desktop PulseAudio/PipeWire-Pulse output over LAN using
+# FFmpeg and a temporary, private Icecast configuration.
+
+set -Eeuo pipefail
+
+PROGRAM=${0##*/}
+PORT=${RADIO_PORT:-8000}
+BITRATE=${RADIO_BITRATE:-320}
+MOUNT=/desktop.mp3
+NO_COLOR_REQUESTED=0
+
+usage() {
+    cat <<EOF
+Usage: $PROGRAM [--no-color] [--port PORT] [--bitrate KBPS]
+
+Capture the default PulseAudio sink's monitor source and publish it as an
+MP3 stream through a temporary Icecast server on this machine.
+
+Options:
+  --no-color       Disable ANSI colors (also honors NO_COLOR).
+  --port PORT      Icecast TCP port (default: $PORT).
+  --bitrate KBPS   MP3 bitrate, 32..320 (default: $BITRATE).
+  -h, --help       Show this help.
+
+Environment:
+  RADIO_PORT       Default port, overridden by --port.
+  RADIO_BITRATE    Default MP3 bitrate, overridden by --bitrate.
+  RADIO_HOST       Address/hostname to print in the listener URL. By default,
+                   the script detects the desktop's IPv4 address.
+  NO_COLOR         Disable color when set to a non-empty value.
+
+Press Ctrl-C to stop the broadcast and Icecast.
+EOF
+}
+
+while (($#)); do
+    case $1 in
+        --no-color) NO_COLOR_REQUESTED=1; shift ;;
+        --port)
+            (($# >= 2)) || { printf 'ERROR: --port requires a value.\n' >&2; exit 2; }
+            PORT=$2; shift 2 ;;
+        --bitrate)
+            (($# >= 2)) || { printf 'ERROR: --bitrate requires a value.\n' >&2; exit 2; }
+            BITRATE=$2; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) printf 'ERROR: unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+if [[ -t 1 && -t 2 && -z ${NO_COLOR:-} && $NO_COLOR_REQUESTED -eq 0 ]]; then
+    C_RESET=$'\033[0m'
+    C_BLUE=$'\033[1;34m'
+    C_GREEN=$'\033[1;32m'
+    C_YELLOW=$'\033[1;33m'
+    C_RED=$'\033[1;31m'
+else
+    C_RESET=''; C_BLUE=''; C_GREEN=''; C_YELLOW=''; C_RED=''
+fi
+
+info() { printf '%s[INFO]%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
+ok()   { printf '%s[ OK ]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+error(){ printf '%s[FAIL]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
+die()  { error "$*"; exit 1; }
+
+if [[ ! $PORT =~ ^[0-9]{1,5}$ ]] || ((10#$PORT < 1024 || 10#$PORT > 65535)); then
+    die "Invalid port '$PORT'. Choose an unprivileged TCP port from 1024 to 65535."
+fi
+if [[ ! $BITRATE =~ ^[0-9]{1,3}$ ]] || ((10#$BITRATE < 32 || 10#$BITRATE > 320)); then
+    die "Invalid bitrate '$BITRATE'. Choose an integer from 32 to 320 kbit/s."
+fi
+
+# Resolve executables without depending on the caller's aliases or functions.
+find_command() {
+    local candidate
+    for candidate in "$@"; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+ICECAST_BIN=$(find_command icecast icecast2) || die "Icecast is not installed or its executable (icecast/icecast2) is not in PATH. On Gentoo, install net-misc/icecast."
+FFMPEG_BIN=$(find_command ffmpeg) || die "FFmpeg is not installed or not in PATH."
+PACTL_BIN=$(find_command pactl) || die "pactl is missing; install the PulseAudio client utilities."
+
+# Verify that this user's PulseAudio-compatible server is reachable.
+info "Checking the current user's PulseAudio connection..."
+if ! PULSE_INFO=$("$PACTL_BIN" info 2>&1); then
+    die "Cannot connect to the current user's PulseAudio server. Is PulseAudio/PipeWire-Pulse running? pactl said: $PULSE_INFO"
+fi
+DEFAULT_SINK=$(printf '%s\n' "$PULSE_INFO" | awk -F': ' '$1 == "Default Sink" { print $2; exit }')
+if [[ -z $DEFAULT_SINK ]]; then
+    DEFAULT_SINK=$("$PACTL_BIN" get-default-sink 2>/dev/null || true)
+fi
+[[ -n $DEFAULT_SINK ]] || die "PulseAudio is reachable, but it reports no default output sink. Select an output device first."
+MONITOR_SOURCE=${DEFAULT_SINK}.monitor
+
+if ! SOURCES=$("$PACTL_BIN" list short sources 2>&1); then
+    die "Could not list PulseAudio sources: $SOURCES"
+fi
+if ! printf '%s\n' "$SOURCES" | awk -v wanted="$MONITOR_SOURCE" '$2 == wanted { found=1 } END { exit !found }'; then
+    error "The default sink's monitor source '$MONITOR_SOURCE' does not exist."
+    printf 'Available PulseAudio sources:\n%s\n' "$SOURCES" >&2
+    die "Check that the default output sink is active and exposes a monitor source."
+fi
+ok "PulseAudio is reachable; capturing '$MONITOR_SOURCE'."
+
+# Check that this FFmpeg build has both the PulseAudio input and MP3 encoder.
+FFMPEG_DEVICES=$("$FFMPEG_BIN" -hide_banner -devices 2>&1 || true)
+if ! printf '%s\n' "$FFMPEG_DEVICES" | awk '$2 == "pulse" { found=1 } END { exit !found }'; then
+    die "This FFmpeg build has no PulseAudio input device. Rebuild/install FFmpeg with libpulse support (often USE=pulseaudio on Gentoo)."
+fi
+FFMPEG_ENCODERS=$("$FFMPEG_BIN" -hide_banner -encoders 2>&1 || true)
+if ! printf '%s\n' "$FFMPEG_ENCODERS" | awk '$2 == "libmp3lame" { found=1 } END { exit !found }'; then
+    die "This FFmpeg build has no libmp3lame encoder. Rebuild/install FFmpeg with LAME support (often USE=lame on Gentoo)."
+fi
+ok "FFmpeg supports PulseAudio capture and libmp3lame encoding."
+
+# Detect a useful address for the listener URL. Icecast itself binds all IPv4
+# interfaces; RADIO_HOST can override only the address printed to the user.
+RADIO_IP=''
+if command -v ip >/dev/null 2>&1; then
+    RADIO_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i=1; i<=NF; i++) if ($i == "src") { print $(i+1); exit } }' || true)
+fi
+if [[ -z $RADIO_IP ]] && command -v hostname >/dev/null 2>&1; then
+    RADIO_IP=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk 'NF && $0 !~ /:/ && $0 !~ /^127\./ { print; exit }' || true)
+fi
+RADIO_HOST=${RADIO_HOST:-${RADIO_IP:-127.0.0.1}}
+if [[ ! $RADIO_HOST =~ ^[A-Za-z0-9.-]+$ ]]; then
+    die "RADIO_HOST must be an IPv4 address or simple DNS hostname (got '$RADIO_HOST')."
+fi
+if [[ -z $RADIO_IP && $RADIO_HOST == 127.0.0.1 ]]; then
+    warn "Could not automatically detect a LAN IPv4 address. The printed localhost URL will only work on this machine; set RADIO_HOST to the desktop's LAN address if needed."
+fi
+
+# Fail early if another service already owns the requested TCP port.
+if command -v ss >/dev/null 2>&1; then
+    if ss -H -ltn "sport = :$PORT" 2>/dev/null | awk 'NF { found=1 } END { exit !found }'; then
+        die "TCP port $PORT is already listening. Stop the other service or choose another port with --port."
+    fi
+fi
+
+# Keep the generated config and logs private, and remove them on every exit.
+umask 077
+WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/desktop-radio.XXXXXXXX") || die "Could not create a temporary directory."
+CONFIG_FILE=$WORKDIR/icecast.xml
+ICECAST_LOG=$WORKDIR/icecast.log
+ICECAST_PID=''
+FFMPEG_PID=''
+
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+
+    if [[ -n ${FFMPEG_PID:-} ]] && kill -0 "$FFMPEG_PID" 2>/dev/null; then
+        kill -TERM "$FFMPEG_PID" 2>/dev/null || true
+        wait "$FFMPEG_PID" 2>/dev/null || true
+    fi
+    if [[ -n ${ICECAST_PID:-} ]] && kill -0 "$ICECAST_PID" 2>/dev/null; then
+        kill -TERM "$ICECAST_PID" 2>/dev/null || true
+        wait "$ICECAST_PID" 2>/dev/null || true
+    fi
+    if [[ -n ${WORKDIR:-} && -d $WORKDIR ]]; then
+        rm -rf -- "$WORKDIR"
+    fi
+    return "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Generate per-run credentials. Hex is URL/XML safe and avoids a fixed password
+# in the script or shell history.
+random_hex() {
+    od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
+}
+SOURCE_PASSWORD=$(random_hex)
+RELAY_PASSWORD=$(random_hex)
+ADMIN_PASSWORD=$(random_hex)
+if [[ ${#SOURCE_PASSWORD} -ne 32 || ${#RELAY_PASSWORD} -ne 32 || ${#ADMIN_PASSWORD} -ne 32 ]]; then
+    die "Could not generate temporary Icecast credentials (od/tr failed)."
+fi
+
+mkdir -p "$WORKDIR/web" "$WORKDIR/admin"
+cat >"$CONFIG_FILE" <<EOF
+<icecast>
+    <limits>
+        <clients>32</clients>
+        <sources>2</sources>
+        <queue-size>524288</queue-size>
+        <client-timeout>30</client-timeout>
+        <header-timeout>15</header-timeout>
+        <source-timeout>10</source-timeout>
+    </limits>
+
+    <authentication>
+        <source-password>${SOURCE_PASSWORD}</source-password>
+        <relay-password>${RELAY_PASSWORD}</relay-password>
+        <admin-user>admin</admin-user>
+        <admin-password>${ADMIN_PASSWORD}</admin-password>
+    </authentication>
+
+    <hostname>${RADIO_HOST}</hostname>
+    <location>LAN</location>
+    <admin>local</admin>
+    <fileserve>0</fileserve>
+
+    <listen-socket>
+        <port>${PORT}</port>
+        <bind-address>0.0.0.0</bind-address>
+    </listen-socket>
+
+    <paths>
+        <logdir>${WORKDIR}</logdir>
+        <webroot>${WORKDIR}/web</webroot>
+        <adminroot>${WORKDIR}/admin</adminroot>
+        <pidfile>${WORKDIR}/icecast.pid</pidfile>
+    </paths>
+
+    <logging>
+        <accesslog>-</accesslog>
+        <errorlog>-</errorlog>
+        <loglevel>3</loglevel>
+    </logging>
+</icecast>
+EOF
+chmod 600 "$CONFIG_FILE"
+
+info "Starting Icecast on 0.0.0.0:$PORT..."
+"$ICECAST_BIN" -c "$CONFIG_FILE" >"$ICECAST_LOG" 2>&1 &
+ICECAST_PID=$!
+
+# Wait briefly for the local listener, while noticing early config/startup errors.
+ICECAST_READY=0
+for ((attempt=0; attempt<50; attempt++)); do
+    if ! kill -0 "$ICECAST_PID" 2>/dev/null; then
+        break
+    fi
+    if ( : </dev/tcp/127.0.0.1/"$PORT" ) 2>/dev/null; then
+        ICECAST_READY=1
+        break
+    fi
+    sleep 0.1
+ done
+
+if ((ICECAST_READY == 0)); then
+    error "Icecast did not start listening on TCP port $PORT."
+    if [[ -s $ICECAST_LOG ]]; then
+        printf '\nIcecast output:\n' >&2
+        sed -n '1,120p' "$ICECAST_LOG" >&2
+    fi
+    die "Check the Icecast error above; the temporary config will be removed."
+fi
+ok "Icecast is listening on TCP port $PORT."
+
+STREAM_URL="http://${RADIO_HOST}:${PORT}${MOUNT}"
+info "Broadcast URL: $STREAM_URL"
+info "Starting desktop audio capture at ${BITRATE} kbit/s MP3. Press Ctrl-C to stop."
+printf '\n'
+
+"$FFMPEG_BIN" -hide_banner -nostats -loglevel warning \
+    -f pulse -i "$MONITOR_SOURCE" \
+    -vn -ac 2 -ar 44100 \
+    -c:a libmp3lame -b:a "${BITRATE}k" \
+    -f mp3 "icecast://source:${SOURCE_PASSWORD}@127.0.0.1:${PORT}${MOUNT}" &
+FFMPEG_PID=$!
+
+if wait "$FFMPEG_PID"; then
+    FFMPEG_STATUS=0
+else
+    FFMPEG_STATUS=$?
+fi
+FFMPEG_PID=''
+
+if ((FFMPEG_STATUS != 0)); then
+    die "FFmpeg stopped with exit status $FFMPEG_STATUS. See its output above."
+fi
+
+info "FFmpeg exited; shutting down Icecast."
