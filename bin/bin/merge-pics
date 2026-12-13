@@ -1,0 +1,454 @@
+#!/usr/bin/env perl
+#
+# merge-pics - merge images into one picture (ImageMagick wrapper).
+#
+# Images are placed row by row into a COLS x ROWS grid.
+# Every column is as wide as its widest image
+# and every image in it is scaled to that width.
+# Every row is as tall as its tallest image,
+# and shorter images leave transparent space below them.
+# A single row is the special case:
+# every image is scaled to the same height,
+# so nothing is left over.
+
+use strict;
+use warnings;
+use Getopt::Long;
+use File::Basename qw(fileparse);
+use POSIX qw(ceil);
+
+# ----------------------------------------------------------------- configuration
+
+my @SUPPORTED_EXTENSIONS = qw(png jpg jpeg gif bmp tif tiff webp ppm pgm pbm);
+my $OUTPUT_EXTENSION     = 'png';
+my $NAME_LENGTH          = 8;
+my $NAME_ATTEMPTS        = 4;      # one try plus three retries
+my $TMP_TAG              = 'tmp';  # intermediates are NAME.tmp.png
+my $LABEL_WIDTH          = 20;     # tile width in dry-run diagrams, inside the borders
+my $LABEL_HEIGHT         = 9;      # tile height in dry-run diagrams, borders included
+my @NAME_CHARS           = ('A' .. 'Z', 'a' .. 'z', '0' .. '9');
+my %EXIT = (ok => 0, error => 1, usage => 2, tooling => 3, collision => 4);
+
+my %IS_SUPPORTED = map { $_ => 1 } @SUPPORTED_EXTENSIONS;
+my $EXT_PATTERN  = qr/\.[^.]*/;
+my $TMP_RE       = qr/\.\Q$TMP_TAG\E\.[^.]+\z/i;
+my $CELL_W_STEP  = $LABEL_WIDTH + 1;   # tile width including its right border
+my $CELL_H_STEP  = $LABEL_HEIGHT - 1;  # neighbouring tiles share a border line
+
+my $NO_COLOR = defined $ENV{NO_COLOR} && length $ENV{NO_COLOR};
+
+my @CONVERT;    # ImageMagick command used for compositing
+my @IDENTIFY;   # ImageMagick command used for reading dimensions
+my @TMP_FILES;  # intermediates created by this run, removed explicitly
+
+# ------------------------------------------------------------------- helpers
+
+sub paint {
+    my ($code, $text) = @_;
+    return $NO_COLOR ? $text : "\e[${code}m$text\e[0m";
+}
+
+sub cleanup {
+    unlink @TMP_FILES;
+    @TMP_FILES = ();
+}
+
+sub fail {
+    my ($code, $msg) = @_;
+    cleanup();
+    print STDERR paint('1;31', "merge-pics: $msg"), "\n";
+    exit $code;
+}
+
+sub usage {
+    my @opts = (
+        ['-h, --help',           'show this help and exit'],
+        ['-i, --input DIR',      'input directory (default: current directory)'],
+        ['-o, --output FILE',    'output file (default: random 8-character name)'],
+        ['-t, --tile COLSxROWS', 'grid layout, e.g. 3x5 means 3 columns by 5 rows'],
+        ['-V, --vertical',       'stack images in one column (default)'],
+        ['-H, --horizontal',     'place images in one row'],
+        ['-n, --dry-run',        'show the layout without writing, cancels --moist-run'],
+        ['-m, --moist-run',      'merge for real with the defaults, cancels --dry-run'],
+    );
+
+    print paint('1;36', 'merge-pics'), ' ', paint('32', '[options]'), " [FILE...]\n\n";
+    print paint('1', "Options\n");
+    for my $o (@opts) {
+        my ($flags, $desc) = @$o;
+        my $shown = join ', ', map { paint('33', $_) } split /, /, $flags;
+        my $pad   = 22 - length $flags;
+        $pad = 0 if $pad < 0;
+        print "  $shown", ' ' x $pad, "  $desc\n";
+    }
+
+    print "\n", paint('1', "Notes\n");
+    print "  With no arguments, merge-pics performs a dry run.\n";
+    print "  Without FILE arguments, images are read from the input directory in natural\n";
+    print "  order: 2.png comes before 10.png. FILE arguments are used in the order given.\n";
+    print "  Supported extensions: @SUPPORTED_EXTENSIONS\n";
+    print "  Each column is as wide as its widest image; other images are scaled to that width.\n";
+    print "  In a single row, every image is scaled to the tallest height.\n";
+    print "  Space left over in a cell stays transparent at the bottom.\n";
+    print "  Input files are never modified.\n";
+}
+
+sub natcmp {
+    my @x = $_[0] =~ /(\d+|\D+)/g;
+    my @y = $_[1] =~ /(\d+|\D+)/g;
+    while (@x && @y) {
+        my ($p, $q) = (shift @x, shift @y);
+        my $c = ($p =~ /^\d/ && $q =~ /^\d/) ? $p <=> $q : $p cmp $q;
+        return $c if $c;
+    }
+    return (@x <=> @y) || ($_[0] cmp $_[1]);
+}
+
+sub ext_of {
+    my (undef, undef, $suffix) = fileparse($_[0], $EXT_PATTERN);
+    (my $ext = lc $suffix) =~ s/^\.//;
+    return $ext;
+}
+
+sub find_program {
+    my $name = shift;
+    for my $dir (split /:/, $ENV{PATH} // '') {
+        my $path = ($dir eq '' ? '.' : $dir) . "/$name";
+        return $path if -f $path && -x _;
+    }
+    return;
+}
+
+sub read_dims {
+    my $path = shift;
+    open(my $fh, '-|', @IDENTIFY, '-format', '%w %h', "$path\[0]") or return;
+    my $out = do { local $/; <$fh> } // '';
+    close($fh) or return;
+    my ($w, $h) = $out =~ /^\s*(\d+)\s+(\d+)/ or return;
+    return ($w, $h);
+}
+
+sub plural {
+    my ($n, $word) = @_;
+    return "$n $word" . ($n == 1 ? '' : 's');
+}
+
+sub run_cmd {
+    my @cmd = @_;
+    system(@cmd) == 0 or fail($EXIT{error}, "command failed: @cmd");
+}
+
+sub choose_output {
+    my $explicit = shift;
+    if (defined $explicit) {
+        my $name = $explicit =~ /\.[^.\/]+\z/ ? $explicit : "$explicit.$OUTPUT_EXTENSION";
+        fail($EXIT{collision}, "'$name' already exists, refusing to overwrite") if -e $name;
+        return $name;
+    }
+    for (1 .. $NAME_ATTEMPTS) {
+        my $name = join('', map { $NAME_CHARS[int rand @NAME_CHARS] } 1 .. $NAME_LENGTH)
+                 . ".$OUTPUT_EXTENSION";
+        return $name unless -e $name;
+    }
+    fail($EXIT{collision}, "no free random output name after $NAME_ATTEMPTS attempts, try again");
+}
+
+# Draws the grid as ASCII. $grid holds image indexes (or undef), $names holds labels.
+sub render_diagram {
+    my ($grid, $cols, $rows, $names) = @_;
+    my $width  = $cols * $CELL_W_STEP + 1;
+    my $height = $rows * $CELL_H_STEP + 1;
+    my @canvas;
+
+    for my $y (0 .. $height - 1) {
+        for my $x (0 .. $width - 1) {
+            my $edge_x = $x % $CELL_W_STEP == 0;
+            my $edge_y = $y % $CELL_H_STEP == 0;
+            $canvas[$y][$x] = $edge_y ? ($edge_x ? '+' : '-') : ($edge_x ? '|' : ' ');
+        }
+    }
+
+    for my $r (0 .. $rows - 1) {
+        for my $c (0 .. $cols - 1) {
+            my $i = $grid->[$r][$c];
+            next unless defined $i;
+
+            my $text  = $names->[$i];
+            my $left  = $c * $CELL_W_STEP + 1;
+            my $y     = $r * $CELL_H_STEP + int($CELL_H_STEP / 2);
+            my $start;
+
+            if (length $text <= $LABEL_WIDTH) {
+                $start = $left + int(($LABEL_WIDTH - length $text) / 2);
+            } elsif (grep { defined } @{ $grid->[$r] }[$c + 1 .. $cols - 1]) {
+                # another image sits to the right: truncate so nothing clobbers it
+                $text  = substr($text, 0, $LABEL_WIDTH);
+                $start = $left;
+            } else {
+                # nothing to the right: overflow past the edge, dropping the border
+                $start = $left;
+            }
+
+            my $x = $start;
+            for my $ch (split //, $text) {
+                $canvas[$y][$x++] = $ch;
+            }
+        }
+    }
+
+    return map {
+        my $line = join '', map { defined($_) ? $_ : ' ' } @$_;
+        $line =~ s/\s+\z//;
+        $line;
+    } @canvas;
+}
+
+# ----------------------------------------------------------------- arguments
+
+my $no_args = !@ARGV;
+my %opt;
+
+Getopt::Long::Configure('bundling', 'no_ignore_case');
+GetOptions(\%opt, 'help|h', 'input|i=s', 'output|o=s', 'tile|t=s',
+           'vertical|V', 'horizontal|H', 'dry-run|n', 'moist-run|m')
+    or fail($EXIT{usage}, "bad arguments, see --help");
+
+if ($opt{help}) {
+    usage();
+    exit $EXIT{ok};
+}
+
+fail($EXIT{usage}, "--vertical and --horizontal cannot be combined")
+    if $opt{vertical} && $opt{horizontal};
+
+my ($tile_cols, $tile_rows);
+if (defined $opt{tile}) {
+    fail($EXIT{usage}, "--tile cannot be combined with --vertical or --horizontal")
+        if $opt{vertical} || $opt{horizontal};
+    ($tile_cols, $tile_rows) = $opt{tile} =~ /^([1-9]\d*)x([1-9]\d*)\z/i
+        or fail($EXIT{usage}, "invalid tile '$opt{tile}', expected COLSxROWS such as 3x5");
+}
+
+# --dry-run and --moist-run cancel each other when both are given. With neither,
+# no arguments means a dry run, and any arguments mean a real run.
+my $want_dry   = $opt{'dry-run'}   && !$opt{'moist-run'};
+my $want_moist = $opt{'moist-run'} && !$opt{'dry-run'};
+my $dry        = $want_dry || ($no_args && !$want_moist);
+
+my $idir         = $opt{input} // '.';
+my $explicit_out = $opt{output};
+my $how          = defined $opt{tile} ? "tile $opt{tile}"
+                 : $opt{horizontal}   ? 'horizontal'
+                 :                      'vertical';
+
+# ------------------------------------------------------------- tooling check
+
+if (find_program('magick')) {
+    @CONVERT  = ('magick');
+    @IDENTIFY = ('magick', 'identify');
+} elsif (find_program('convert') && find_program('identify')) {
+    @CONVERT  = ('convert');
+    @IDENTIFY = ('identify');
+}
+
+if (!@CONVERT && !$dry) {
+    fail($EXIT{tooling},
+         "ImageMagick not found (needs 'magick', or 'convert' and 'identify'); "
+       . "install it, or use --dry-run to see the layout without it");
+}
+
+# ------------------------------------------------------------------ inputs
+
+my @paths;
+if (@ARGV) {
+    fail($EXIT{usage}, "--input cannot be combined with file names") if defined $opt{input};
+    for my $f (@ARGV) {
+        fail($EXIT{usage}, "'$f' is a directory; only files can be named") if -d $f;
+        fail($EXIT{error}, "'$f' does not exist or is not a file") unless -f $f;
+        fail($EXIT{usage}, "'$f' is not a supported image type")
+            unless $IS_SUPPORTED{ext_of($f)};
+        push @paths, $f;   # kept in the order given, not sorted
+    }
+} else {
+    opendir(my $dh, $idir) or fail($EXIT{error}, "cannot read directory '$idir': $!");
+    my @found = grep {
+        $IS_SUPPORTED{ext_of($_)} && $_ !~ $TMP_RE && -f "$idir/$_"
+    } readdir $dh;
+    closedir $dh;
+    @paths = map { "$idir/$_" } sort { natcmp($a, $b) } @found;
+}
+
+@paths or fail($EXIT{error}, "no supported images found");
+my $n = @paths;
+
+my (@names, @stems, @dirs);
+for my $i (0 .. $n - 1) {
+    my ($stem, $dir, $suffix) = fileparse($paths[$i], $EXT_PATTERN);
+    $names[$i] = "$stem$suffix";
+    $stems[$i] = $stem;
+    $dirs[$i]  = $dir;
+}
+
+# -------------------------------------------------------------------- grid
+
+my ($COLS, $ROWS) = defined $opt{tile} ? ($tile_cols, $tile_rows)
+                  : $opt{horizontal}   ? ($n, 1)
+                  :                      (1, $n);
+
+fail($EXIT{usage}, "tile ${COLS}x${ROWS} holds only " . ($COLS * $ROWS) . " images, but $n were found")
+    if $COLS * $ROWS < $n;
+
+my @grid = map {
+    my $r = $_;
+    [ map { my $i = $r * $COLS + $_; $i < $n ? $i : undef } 0 .. $COLS - 1 ]
+} 0 .. $ROWS - 1;
+
+# -------------------------------------------------------------- dimensions
+
+my @dims;
+if (@CONVERT) {
+    for my $i (0 .. $n - 1) {
+        my @d = read_dims($paths[$i]);
+        $dims[$i] = @d ? [@d] : undef;
+    }
+}
+my $have_dims = @CONVERT && !grep { !defined } @dims;
+
+# ------------------------------------------------------------------ layout
+
+my (@colW, @rowH, @scaledW, @scaledH);
+my ($canvas_w, $canvas_h) = (0, 0);
+
+if ($have_dims) {
+    @colW = (0) x $COLS;
+    @rowH = (0) x $ROWS;
+
+    if ($ROWS == 1) {
+        # Special case: one row, so every image is scaled to the tallest height.
+        my $H = 0;
+        for my $c (0 .. $COLS - 1) {
+            my $i = $grid[0][$c];
+            next unless defined $i;
+            $H = $dims[$i][1] if $dims[$i][1] > $H;
+        }
+        $rowH[0] = $H;
+
+        for my $c (0 .. $COLS - 1) {
+            my $i = $grid[0][$c];
+            next unless defined $i;
+            my ($w, $h) = @{ $dims[$i] };
+            $scaledH[$i] = $H;
+            $scaledW[$i] = ceil($w * $H / $h);
+            $colW[$c]    = $scaledW[$i] if $scaledW[$i] > $colW[$c];
+        }
+    } else {
+        # Columns share a width: the widest image in each column sets it.
+        for my $r (0 .. $ROWS - 1) {
+            for my $c (0 .. $COLS - 1) {
+                my $i = $grid[$r][$c];
+                next unless defined $i;
+                $colW[$c] = $dims[$i][0] if $dims[$i][0] > $colW[$c];
+            }
+        }
+
+        # Rows share a height: the tallest scaled image in each row sets it.
+        for my $r (0 .. $ROWS - 1) {
+            for my $c (0 .. $COLS - 1) {
+                my $i = $grid[$r][$c];
+                next unless defined $i;
+                my ($w, $h) = @{ $dims[$i] };
+                $scaledW[$i] = $colW[$c];
+                $scaledH[$i] = ceil($h * $colW[$c] / $w);
+                $rowH[$r]    = $scaledH[$i] if $scaledH[$i] > $rowH[$r];
+            }
+        }
+    }
+
+    $canvas_w += $_ for @colW;
+    $canvas_h += $_ for @rowH;
+}
+
+my $out = choose_output($explicit_out);
+
+# ----------------------------------------------------------------- dry run
+
+if ($dry) {
+    print paint('1', 'Layout: '), plural($COLS, 'column'), ', ', plural($ROWS, 'row'),
+          " ($how)\n\n";
+    print "$_\n" for render_diagram(\@grid, $COLS, $ROWS, \@names);
+    print "\n";
+
+    if (!@CONVERT) {
+        print paint('33', "ImageMagick not found: image sizes are unknown.\n");
+    } elsif (!$have_dims) {
+        print paint('33', "Some images could not be read, so sizes are incomplete.\n");
+    } else {
+        my $namew = 1;
+        for (@names) { $namew = length if length > $namew }
+
+        for my $i (0 .. $n - 1) {
+            my $r = int($i / $COLS);
+            my $c = $i % $COLS;
+            my ($w, $h) = @{ $dims[$i] };
+            printf "  %-*s  row %-3d column %-3d  %5dx%-5d -> %5dx%-5d\n",
+                $namew, $names[$i], $r + 1, $c + 1,
+                $w, $h, $scaledW[$i], $scaledH[$i];
+        }
+        print "\nCanvas: ${canvas_w}x${canvas_h} px\n";
+    }
+
+    print "Output: $out", ($explicit_out ? '' : ' (random)'), "\n\n";
+    print "Dry run, nothing was written.\n";
+    exit $EXIT{ok};
+}
+
+# ------------------------------------------------------------- real run
+
+fail($EXIT{error}, "could not read the size of every image") unless $have_dims;
+
+# Resize and pad each image into its cell as a tracked intermediate, next to its source.
+my @tile_paths;
+for my $r (0 .. $ROWS - 1) {
+    for my $c (0 .. $COLS - 1) {
+        my $i = $grid[$r][$c];
+        next unless defined $i;
+
+        my $tmp = "$dirs[$i]$stems[$i].$TMP_TAG.png";
+        push @TMP_FILES, $tmp;
+
+        my $resize = $ROWS == 1 ? "x$rowH[0]" : "$colW[$c]x";
+
+        run_cmd(@CONVERT, "$paths[$i]\[0]",
+                '-resize',     $resize,
+                '-background', 'none',
+                '-gravity',    'NorthWest',
+                '-extent',     "$colW[$c]x$rowH[$r]",
+                '+repage',     $tmp);
+
+        $tile_paths[$i] = $tmp;
+    }
+}
+
+# Compose: each row is a +append group, then the rows are stacked with -append.
+my @args = (@CONVERT, '-background', 'none');
+for my $r (0 .. $ROWS - 1) {
+    next unless $rowH[$r];
+    push @args, '(';
+    for my $c (0 .. $COLS - 1) {
+        next unless $colW[$c];
+        my $i = $grid[$r][$c];
+        if (defined $i) {
+            push @args, $tile_paths[$i];
+        } else {
+            push @args, '(', '-size', "$colW[$c]x$rowH[$r]", 'xc:none', ')';
+        }
+    }
+    push @args, '+append', ')';
+}
+push @args, '-append', $out;
+
+run_cmd(@args);
+cleanup();
+
+print paint('1;32', "Wrote $out"), " (${canvas_w}x${canvas_h} px)\n";
+exit $EXIT{ok};
